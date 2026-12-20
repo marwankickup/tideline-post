@@ -13,11 +13,11 @@ export function createChaseCamera() {
 }
 
 export function updateChaseCamera(camera, plane, dt, shake) {
-  const back = 30;
+  const back = camera.followBack ?? 30;
   const fx = Math.sin(plane.heading), fz = Math.cos(plane.heading);
   const targetX = plane.x - fx * back;
   const targetZ = plane.z - fz * back;
-  const targetY = plane.y + 8.5 - plane.pitch * 10;
+  const targetY = plane.y + (camera.followUp ?? 8.5) - plane.pitch * 10;
   const ease = Math.min(1, 5.5 * dt);
   camera.x += (targetX - camera.x) * ease;
   camera.z += (targetZ - camera.z) * ease;

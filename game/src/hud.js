@@ -2,6 +2,8 @@
 // One job: show altitude, speed, heading, fuel and hull so the pilot can fly by them.
 
 import { knotsFromMetersPerSecond, feetFromMeters, headingDegrees, bearingToDegrees, clamp } from "./flight-model.js";
+import { ISLANDS, BEACONS, WORLD } from "./terrain.js";
+import { crosswindForSortie, stormFrontLineZ } from "./weather.js";
 
 const LIT = "#bffbff";
 const AMBER = "#ffd166";
@@ -275,10 +277,188 @@ export function drawTargetMarker(ctx, sx, sy, distMeters, label) {
   ctx.fillText(label + " " + Math.round(distMeters) + "m", sx, sy - 24);
 }
 
+// drawWindReadout — the sortie's real crosswind: direction it blows FROM, knots, gust swing.
+export function drawWindReadout(ctx, run, x, y, w) {
+  const wind = crosswindForSortie(run.sortie);
+  const speedKt = Math.round(Math.hypot(wind.east, wind.north) * 1.944);
+  const fromDeg = ((Math.round(Math.atan2(-wind.east, -wind.north) * 180 / Math.PI) % 360) + 360) % 360;
+  panel(ctx, x, y, w, 52);
+  ctx.fillStyle = LIT;
+  ctx.font = "bold 12px system-ui, sans-serif";
+  ctx.textAlign = "left";
+  ctx.fillText("WIND", x + 10, y + 19);
+  ctx.fillStyle = AMBER;
+  ctx.font = "bold 15px system-ui, sans-serif";
+  ctx.fillText(String(fromDeg).padStart(3, "0") + "° " + speedKt + " kt", x + 62, y + 19);
+  ctx.fillStyle = "rgba(191,251,255,0.8)";
+  ctx.font = "11px system-ui, sans-serif";
+  ctx.fillText(wind.gust > 0.02 ? "GUST ±" + Math.round(wind.gust * 100) + "%" : "STEADY", x + 10, y + 38);
+  // drift arrow: where the wind pushes the aircraft, north up
+  const norm = Math.max(0.001, Math.hypot(wind.east, wind.north));
+  const ax = x + w - 26, ay = y + 26;
+  const dx = (wind.east / norm) * 13, dy = (-wind.north / norm) * 13;
+  ctx.strokeStyle = "rgba(191,251,255,0.4)";
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.arc(ax, ay, 15, 0, Math.PI * 2); ctx.stroke();
+  ctx.fillStyle = "rgba(191,251,255,0.8)";
+  ctx.font = "bold 8px system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText("N", ax, ay - 17);
+  ctx.strokeStyle = AMBER;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath(); ctx.moveTo(ax - dx, ay - dy); ctx.lineTo(ax + dx, ay + dy); ctx.stroke();
+  ctx.fillStyle = AMBER;
+  ctx.beginPath(); ctx.arc(ax + dx, ay + dy, 2.6, 0, Math.PI * 2); ctx.fill();
+}
+
+// drawObjectivePips — one pip per objective: cleared, active, still to fly.
+export function drawObjectivePips(ctx, run, x, y, w) {
+  panel(ctx, x, y, w, 40);
+  ctx.fillStyle = LIT;
+  ctx.font = "bold 11px system-ui, sans-serif";
+  ctx.textAlign = "left";
+  ctx.fillText("OBJECTIVES", x + 10, y + 16);
+  ctx.fillStyle = AMBER;
+  ctx.textAlign = "right";
+  ctx.fillText(run.objectiveIndex + "/" + run.objectives.length + " cleared", x + w - 10, y + 16);
+  const gap = Math.min(26, (w - 24) / Math.max(1, run.objectives.length));
+  run.objectives.forEach((obj, i) => {
+    const px = x + 16 + i * gap, py = y + 29;
+    if (i < run.objectiveIndex) {
+      ctx.fillStyle = "#57d977";
+      ctx.beginPath(); ctx.arc(px, py, 5.5, 0, Math.PI * 2); ctx.fill();
+    } else if (i === run.objectiveIndex) {
+      ctx.strokeStyle = AMBER;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath(); ctx.arc(px, py, 6, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = AMBER;
+      ctx.beginPath(); ctx.arc(px, py, 2.2, 0, Math.PI * 2); ctx.fill();
+    } else {
+      ctx.strokeStyle = "rgba(191,251,255,0.45)";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.arc(px, py, 5, 0, Math.PI * 2); ctx.stroke();
+    }
+  });
+}
+
+// drawMinimap — top-down archipelago centred on the aircraft: islands, runways, beacons,
+// the active objective and the next one, and the aircraft arrow with north up.
+export function drawMinimap(ctx, state, x, y, size) {
+  const plane = state.plane, run = state.run;
+  const range = 3400; // metres across the map
+  const scale = size / range;
+  const mapX = (wx) => x + size / 2 + (wx - plane.x) * scale;
+  const mapY = (wz) => y + size / 2 - (wz - plane.z) * scale;
+  panel(ctx, x, y, size, size);
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(x + 2, y + 2, size - 4, size - 4, 7);
+  ctx.clip();
+  ctx.fillStyle = "#0d2f47";
+  ctx.fillRect(x, y, size, size);
+  ctx.strokeStyle = "rgba(140,220,255,0.14)";
+  ctx.lineWidth = 1;
+  for (let g = -1500; g <= 1500; g += 500) {
+    ctx.beginPath(); ctx.moveTo(mapX(plane.x + g), y); ctx.lineTo(mapX(plane.x + g), y + size); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x, mapY(plane.z + g)); ctx.lineTo(x + size, mapY(plane.z + g)); ctx.stroke();
+  }
+  for (const island of ISLANDS) {
+    const r = island.radius * scale;
+    if (mapX(island.x) < x - r || mapX(island.x) > x + size + r || mapY(island.z) < y - r || mapY(island.z) > y + size + r) continue;
+    ctx.fillStyle = "#e3d29b";
+    ctx.beginPath(); ctx.ellipse(mapX(island.x), mapY(island.z), r, r * 0.78, 0.3, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#4c8a4f";
+    ctx.beginPath(); ctx.ellipse(mapX(island.x) - r * 0.08, mapY(island.z) + r * 0.05, r * 0.8, r * 0.58, 0.3, 0, Math.PI * 2); ctx.fill();
+  }
+  if (run.sortie.storm) {
+    ctx.strokeStyle = "rgba(255,120,120,0.8)";
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    for (let wx = plane.x - range / 2; wx <= plane.x + range / 2; wx += 160) {
+      const sx = mapX(wx), sy = mapY(stormFrontLineZ(wx));
+      if (wx === plane.x - range / 2) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  for (const runway of [WORLD.homeRunway, WORLD.farRunway]) {
+    const s = Math.sin(runway.heading), c = Math.cos(runway.heading);
+    const hl = runway.length / 2;
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(mapX(runway.x - s * hl), mapY(runway.z - c * hl));
+    ctx.lineTo(mapX(runway.x + s * hl), mapY(runway.z + c * hl));
+    ctx.stroke();
+  }
+  for (const beacon of BEACONS) {
+    ctx.fillStyle = "#ffe9a3";
+    ctx.beginPath(); ctx.arc(mapX(beacon.x), mapY(beacon.z), 2.2, 0, Math.PI * 2); ctx.fill();
+  }
+  const active = run.objectives[run.objectiveIndex];
+  if (active) {
+    ctx.strokeStyle = "rgba(255,209,102,0.75)";
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath(); ctx.moveTo(mapX(plane.x), mapY(plane.z)); ctx.lineTo(mapX(active.x), mapY(active.z)); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  run.objectives.forEach((obj, i) => {
+    if (i < run.objectiveIndex) return;
+    const ox = mapX(obj.x), oy = mapY(obj.z);
+    if (i === run.objectiveIndex) {
+      const pulse = 5 + Math.sin(state.time * 3.2) * 1.2;
+      ctx.strokeStyle = AMBER;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(ox, oy - pulse - 3); ctx.lineTo(ox + pulse + 3, oy); ctx.lineTo(ox, oy + pulse + 3); ctx.lineTo(ox - pulse - 3, oy);
+      ctx.closePath(); ctx.stroke();
+      ctx.fillStyle = AMBER;
+      ctx.beginPath(); ctx.arc(ox, oy, 2, 0, Math.PI * 2); ctx.fill();
+    } else if (i === run.objectiveIndex + 1) {
+      ctx.fillStyle = "#7ce7ff";
+      ctx.beginPath(); ctx.arc(ox, oy, 3.4, 0, Math.PI * 2); ctx.fill();
+    } else {
+      ctx.fillStyle = "rgba(191,251,255,0.4)";
+      ctx.beginPath(); ctx.arc(ox, oy, 2.2, 0, Math.PI * 2); ctx.fill();
+    }
+  });
+  // aircraft arrow, rotated to heading (north up)
+  const px = mapX(plane.x), py = mapY(plane.z);
+  ctx.save();
+  ctx.translate(px, py);
+  ctx.rotate(plane.heading);
+  ctx.fillStyle = "#ffffff";
+  ctx.strokeStyle = "#06222e";
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(0, -9); ctx.lineTo(6, 7); ctx.lineTo(0, 3.4); ctx.lineTo(-6, 7);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.restore();
+  ctx.restore();
+  ctx.fillStyle = LIT;
+  ctx.font = "bold 10px system-ui, sans-serif";
+  ctx.textAlign = "left";
+  ctx.fillText("ARCHIPELAGO", x + 8, y + 14);
+  ctx.textAlign = "right";
+  ctx.fillText("3.4 km", x + size - 8, y + 14);
+  ctx.fillStyle = "#ff8f8f";
+  ctx.font = "bold 12px system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText("N", x + size / 2, y + 15);
+  ctx.beginPath();
+  ctx.moveTo(x + size / 2, y + 18); ctx.lineTo(x + size / 2 - 3.4, y + 24); ctx.lineTo(x + size / 2 + 3.4, y + 24);
+  ctx.closePath(); ctx.fill();
+}
+
 export function drawFlightHud(ctx, state, width, height) {
   const plane = state.plane;
   drawCompassStrip(ctx, plane, width / 2, 10, 460);
   drawMissionBanner(ctx, state.run, plane, width);
+  drawWindReadout(ctx, state.run, 14, 10, 214);
+  drawObjectivePips(ctx, state.run, 14, 70, 214);
+  drawMinimap(ctx, state, width - 190, 10, 176);
   drawSpeedTape(ctx, plane, 14, height / 2 - 130);
   drawAltitudeTape(ctx, plane, width - 110, height / 2 - 130);
   drawArtificialHorizon(ctx, plane, width / 2, height - 118, 52);

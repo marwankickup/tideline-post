@@ -123,18 +123,68 @@ export function isOnRunway(x, z, runway) {
   return Math.abs(along) <= runway.length / 2 && Math.abs(across) <= runway.width / 2;
 }
 
-export function terrainColorFor(height, x, z, night) {
+export function terrainColorFor(height, x, z, night, time = 0) {
   if (height <= 0.4) {
+    if (height > -0.85) return night ? [58, 74, 88] : [216, 238, 240]; // shoreline foam
+    if (height > -2.6) return night ? [20, 44, 66] : [86, 168, 178]; // shallow shelf
     const sparkle = valueNoise(x * 3, z * 3, 7);
+    const wave = Math.sin(x * 0.045 + z * 0.031 + time * 1.35); // gentle wave bands
     if (night) return sparkle > 0.72 ? [16, 34, 58] : [9, 22, 42];
+    if (wave > 0.9) return [74, 150, 182];
     return sparkle > 0.74 ? [46, 128, 160] : [30, 102, 138];
   }
+  if (height < 1.1) return night ? [48, 44, 34] : [198, 180, 126]; // wet sand
   if (height < 2.2) return night ? [52, 48, 36] : [214, 196, 140];
-  if (height < 9) return night ? [24, 44, 30] : [96, 152, 74];
+  if (height < 9) {
+    if (night) return [24, 44, 30];
+    return valueNoise(x, z, 19) > 0.6 ? [116, 166, 84] : [96, 152, 74]; // patchy grass
+  }
   if (height < 22) return night ? [20, 38, 28] : [66, 124, 62];
   if (height < 38) return night ? [30, 34, 30] : [92, 104, 72];
   return night ? [44, 46, 52] : [128, 124, 112];
 }
+
+// terrainShadeFor — per-vertex light factor from height and slope, so hills read as relief.
+export function terrainShadeFor(height, slopeRatio) {
+  const slopeShade = 1.1 - Math.min(0.42, slopeRatio * 0.9);
+  const heightLift = Math.min(0.06, Math.max(0, height) * 0.0012);
+  return Math.max(0.66, Math.min(1.14, slopeShade + heightLift));
+}
+
+// buildTreeField — deterministic billboard trees on gentle lowland, clear of both runways.
+export function buildTreeField() {
+  const trees = [];
+  for (const island of ISLANDS) {
+    const step = 27;
+    const span = island.radius * 1.35;
+    let placed = 0;
+    for (let gx = -span; gx <= span && placed < 170; gx += step) {
+      for (let gz = -span; gz <= span && placed < 170; gz += step) {
+        const jx = (hashNoise(Math.round(gx), Math.round(gz), island.seed + 31) - 0.5) * 18;
+        const jz = (hashNoise(Math.round(gz), Math.round(gx), island.seed + 47) - 0.5) * 18;
+        const x = island.x + gx + jx, z = island.z + gz + jz;
+        const h = terrainHeightAt(x, z);
+        if (h < 2.8 || h > 27) continue;
+        if (valueNoise(x, z, island.seed + 5) < 0.4) continue; // clumped groves
+        if (hashNoise(Math.round(x * 0.37), Math.round(z * 0.37), island.seed + 91) < 0.34) continue;
+        const slope = Math.abs(terrainHeightAt(x + 9, z) - h) + Math.abs(terrainHeightAt(x, z + 9) - h);
+        if (slope > 7.5) continue;
+        let nearRunway = false;
+        for (const runway of [WORLD.homeRunway, WORLD.farRunway]) {
+          const { along, across } = distanceToRunwayCenterline(x, z, runway);
+          if (Math.abs(along) < runway.length / 2 + 46 && Math.abs(across) < runway.width / 2 + 46) nearRunway = true;
+        }
+        if (nearRunway) continue;
+        const size = 7 + hashNoise(Math.round(x), Math.round(z), island.seed + 113) * 6.5;
+        trees.push({ x, z, y: h, size, tone: hashNoise(Math.round(z * 0.53), Math.round(x * 0.53), island.seed + 131) });
+        placed++;
+      }
+    }
+  }
+  return trees;
+}
+
+export const TREE_FIELD = buildTreeField();
 
 export function buildCloudField(seed) {
   const clouds = [];

@@ -1,7 +1,7 @@
 // main.js — Tideline Post: a bush-plane mail and rescue career over a tidal archipelago.
 // One job: run the game loop, draw the world, and move between mission map, flight and debrief.
 
-import { ISLANDS, BEACONS, WORLD, terrainHeightAt, terrainColorFor, buildCloudField, isOnRunway } from "./terrain.js";
+import { ISLANDS, BEACONS, WORLD, TREE_FIELD, terrainHeightAt, terrainColorFor, terrainShadeFor, buildCloudField, isOnRunway } from "./terrain.js";
 import { createPlaneState, updateFlightModel, applyStormDamage, clamp, wrapAngle } from "./flight-model.js";
 import { SORTIES, REFIT_CATALOG, PAINT_UNLOCKS, startSortie, checkObjective, applyStormChoice, scoreSortie, createCareer, recordSortieResult, chooseRefit, currentObjective } from "./missions.js";
 import { crosswindForSortie, applyCrosswindDrift, stormFrontAt, stormFrontLineZ, turbulenceAt, rainIntensityFor, skyPaletteFor, lightningFlashAt } from "./weather.js";
@@ -270,20 +270,81 @@ function drawTerrainGrid(basis, palette, night) {
     }
     grid.push(row);
   }
+  // two shaded triangles per quad: slope light makes the relief read at a glance
+  const shadeFor = (p, q, r) => {
+    const hAvg = (p.h + q.h + r.h) / 3;
+    const span = Math.max(6, Math.hypot(p.wx - r.wx, p.wz - r.wz));
+    const slope = Math.max(Math.abs(p.h - r.h), Math.abs(q.h - r.h)) / span;
+    let color = terrainColorFor(hAvg, p.wx, p.wz, night, state.time);
+    const shade = terrainShadeFor(hAvg, slope);
+    color = color.map((v) => Math.max(0, Math.min(255, Math.round(v * shade))));
+    const fogT = clamp(p.t / 2600, 0, 0.88);
+    return rgb(mixColor(color, palette.fog, fogT));
+  };
   for (let i = rows - 1; i >= 0; i--) {
     for (let j = 0; j < cols; j++) {
       const a = grid[i][j], b = grid[i][j + 1], c = grid[i + 1][j + 1], d = grid[i + 1][j];
       if (!a.p || !b.p || !c.p || !d.p) continue;
-      const hAvg = (a.h + b.h + c.h + d.h) / 4;
-      let color = terrainColorFor(hAvg, a.wx, a.wz, night);
-      const fogT = clamp(a.t / 2600, 0, 0.88);
-      color = mixColor(color, palette.fog, fogT);
-      ctx.fillStyle = rgb(color);
-      ctx.strokeStyle = rgb(color);
       ctx.lineWidth = 1.6;
+      ctx.fillStyle = shadeFor(a, b, c);
+      ctx.strokeStyle = ctx.fillStyle;
       ctx.beginPath();
-      ctx.moveTo(a.p.x, a.p.y); ctx.lineTo(b.p.x, b.p.y); ctx.lineTo(c.p.x, c.p.y); ctx.lineTo(d.p.x, d.p.y);
+      ctx.moveTo(a.p.x, a.p.y); ctx.lineTo(b.p.x, b.p.y); ctx.lineTo(c.p.x, c.p.y);
       ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = shadeFor(a, c, d);
+      ctx.strokeStyle = ctx.fillStyle;
+      ctx.beginPath();
+      ctx.moveTo(a.p.x, a.p.y); ctx.lineTo(c.p.x, c.p.y); ctx.lineTo(d.p.x, d.p.y);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
+  }
+}
+
+// drawTreeField — billboard pines and broadleaf canopies near the aircraft, fogged with distance.
+function drawTreeField(basis, palette, night) {
+  const plane = state.plane;
+  const near = [];
+  for (const tree of TREE_FIELD) {
+    const dx = tree.x - plane.x, dz = tree.z - plane.z;
+    const d2 = dx * dx + dz * dz;
+    if (d2 > 1500 * 1500) continue;
+    near.push({ tree, d2 });
+  }
+  near.sort((a, b) => b.d2 - a.d2);
+  const drawCount = Math.min(near.length, 240);
+  for (let i = 0; i < drawCount; i++) {
+    const { tree } = near[i];
+    const base = projectPoint(state.camera, basis, tree.x, tree.y, tree.z);
+    const top = projectPoint(state.camera, basis, tree.x, tree.y + tree.size, tree.z);
+    if (!base || !top) continue;
+    const hPx = base.y - top.y;
+    if (hPx < 3 || hPx > 220) continue;
+    const wPx = hPx * 0.52;
+    const fogT = clamp(base.depth / 2600, 0, 0.88);
+    const trunk = mixColor(night ? [40, 32, 24] : [96, 66, 40], palette.fog, fogT);
+    const canopy = mixColor(night ? [16, 34, 24] : (tree.tone > 0.5 ? [46, 110, 52] : [62, 132, 62]), palette.fog, fogT);
+    const canopyLight = mixColor(night ? [22, 44, 30] : [86, 156, 78], palette.fog, fogT);
+    ctx.strokeStyle = rgb(trunk);
+    ctx.lineWidth = Math.max(1, wPx * 0.09);
+    ctx.beginPath(); ctx.moveTo(base.x, base.y); ctx.lineTo(base.x, base.y - hPx * 0.34); ctx.stroke();
+    if (tree.tone > 0.72) {
+      ctx.fillStyle = rgb(canopy);
+      ctx.beginPath(); ctx.ellipse(base.x, base.y - hPx * 0.62, wPx * 0.55, hPx * 0.36, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = rgb(canopyLight);
+      ctx.beginPath(); ctx.ellipse(base.x - wPx * 0.14, base.y - hPx * 0.72, wPx * 0.32, hPx * 0.2, 0, 0, Math.PI * 2); ctx.fill();
+    } else {
+      ctx.fillStyle = rgb(canopy);
+      ctx.beginPath();
+      ctx.moveTo(base.x, top.y);
+      ctx.lineTo(base.x + wPx * 0.5, base.y - hPx * 0.3);
+      ctx.lineTo(base.x - wPx * 0.5, base.y - hPx * 0.3);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = rgb(canopyLight);
+      ctx.beginPath();
+      ctx.moveTo(base.x, top.y + hPx * 0.16);
+      ctx.lineTo(base.x + wPx * 0.34, base.y - hPx * 0.34);
+      ctx.lineTo(base.x - wPx * 0.34, base.y - hPx * 0.34);
+      ctx.closePath(); ctx.fill();
     }
   }
 }
@@ -510,8 +571,8 @@ function drawAircraft() {
   const plane = state.plane;
   const paint = PAINTS[state.career.paintIndex] || PAINTS[0];
   const cx = canvas.width / 2 + state.camera.shakeX * 0.4;
-  const cy = canvas.height * 0.60 + state.camera.shakeY * 0.4;
-  const S = Math.min(canvas.width, canvas.height) / 620;
+  const cy = canvas.height * (SHOT === "cover" ? 0.62 : 0.60) + state.camera.shakeY * 0.4;
+  const S = (Math.min(canvas.width, canvas.height) / 620) * (SHOT === "cover" ? 1.24 : 1);
   ctx.save();
   ctx.translate(cx, cy);
   ctx.rotate(-plane.roll * 0.62);
@@ -525,9 +586,27 @@ function drawAircraft() {
   ctx.moveTo(-118, -16); ctx.lineTo(-30, -30); ctx.lineTo(30, -30); ctx.lineTo(118, -16);
   ctx.lineTo(104, -2); ctx.lineTo(-104, -2); ctx.closePath(); ctx.fill(); ctx.stroke();
 
+  // wing panel lines and aileron hinges
+  ctx.strokeStyle = "rgba(30,30,40,0.3)";
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  for (const sx of [-88, -60, 60, 88]) { ctx.moveTo(sx, -24); ctx.lineTo(sx * 0.92, -4); }
+  ctx.moveTo(-102, -7); ctx.lineTo(-34, -7); ctx.moveTo(34, -7); ctx.lineTo(102, -7);
+  ctx.stroke();
+
+  // wing struts: lower fuselage to wing underside, both sides
+  ctx.strokeStyle = "rgba(30,30,40,0.75)";
+  ctx.lineWidth = 2.6;
+  ctx.beginPath();
+  ctx.moveTo(-10, 14); ctx.lineTo(-64, -8); ctx.moveTo(-16, 20); ctx.lineTo(-40, -6);
+  ctx.moveTo(10, 14); ctx.lineTo(64, -8); ctx.moveTo(16, 20); ctx.lineTo(40, -6);
+  ctx.stroke();
+
   ctx.strokeStyle = "rgba(30,30,40,0.7)";
   ctx.lineWidth = 3;
   ctx.beginPath(); ctx.moveTo(-34, 18); ctx.lineTo(-52, 52); ctx.moveTo(34, 18); ctx.lineTo(52, 52); ctx.stroke();
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(-52, 52); ctx.lineTo(52, 52); ctx.stroke(); // float spreader bar
 
   ctx.fillStyle = paint.trim;
   ctx.beginPath();
@@ -558,9 +637,18 @@ function drawAircraft() {
   ctx.fillStyle = paint.wing;
   ctx.beginPath();
   ctx.moveTo(-38, 44); ctx.lineTo(38, 44); ctx.lineTo(30, 56); ctx.lineTo(-30, 56); ctx.closePath(); ctx.fill(); ctx.stroke();
+  // elevator hinge line and trim tab
+  ctx.strokeStyle = "rgba(30,30,40,0.4)";
+  ctx.lineWidth = 1.2;
+  ctx.beginPath(); ctx.moveTo(-33, 51); ctx.lineTo(33, 51); ctx.stroke();
+  ctx.fillStyle = paint.trim;
+  ctx.fillRect(14, 51, 9, 4);
   ctx.fillStyle = paint.trim;
   ctx.beginPath();
   ctx.moveTo(0, 30); ctx.lineTo(7, 58); ctx.lineTo(-7, 58); ctx.closePath(); ctx.fill();
+  // rudder hinge line
+  ctx.strokeStyle = "rgba(30,30,40,0.45)";
+  ctx.beginPath(); ctx.moveTo(0, 36); ctx.lineTo(0, 56); ctx.stroke();
 
   ctx.fillStyle = "#d8d8dc";
   ctx.strokeStyle = "rgba(30,30,40,0.6)";
@@ -573,27 +661,57 @@ function drawAircraft() {
     ctx.closePath(); ctx.fill(); ctx.stroke();
   }
 
+  // exhaust stacks either side of the cowling
+  ctx.fillStyle = "#4a4238";
+  ctx.fillRect(-19, -56, 5, 9);
+  ctx.fillRect(14, -56, 5, 9);
+
   ctx.save();
   ctx.translate(0, -64);
-  ctx.fillStyle = "rgba(220,228,238,0.30)";
-  ctx.beginPath(); ctx.ellipse(0, 0, 44, 9, 0, 0, Math.PI * 2); ctx.fill();
+  const pa = plane.propAngle;
+  // spinning prop blur disc: soft disc plus two rotating arc streaks
+  const disc = ctx.createRadialGradient(0, 0, 2, 0, 0, 46);
+  disc.addColorStop(0, "rgba(220,228,238,0.10)");
+  disc.addColorStop(0.75, "rgba(220,228,238,0.22)");
+  disc.addColorStop(1, "rgba(220,228,238,0.30)");
+  ctx.fillStyle = disc;
+  ctx.beginPath(); ctx.ellipse(0, 0, 46, 9.5, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = "rgba(52,58,68,0.55)";
+  ctx.lineWidth = 5;
+  for (const off of [0, Math.PI]) {
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 40, 8, 0, pa + off, pa + off + 1.15);
+    ctx.stroke();
+  }
   ctx.strokeStyle = "rgba(40,44,52,0.85)";
   ctx.lineWidth = 3.5;
-  const pa = plane.propAngle;
   ctx.beginPath();
   ctx.moveTo(Math.cos(pa) * -42, Math.sin(pa) * -7);
   ctx.lineTo(Math.cos(pa) * 42, Math.sin(pa) * 7);
   ctx.stroke();
   ctx.fillStyle = "#3a3f47";
   ctx.beginPath(); ctx.arc(0, 0, 6, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#565d68";
+  ctx.beginPath(); ctx.arc(-1.5, -1.5, 2.4, 0, Math.PI * 2); ctx.fill();
   ctx.restore();
 
   const blink = Math.floor(state.time * 1.6) % 2 === 0;
+  // navigation light glow: red port, green starboard, white tail strobe
+  const glowAt = (gx, gy, color) => {
+    const glow = ctx.createRadialGradient(gx, gy, 0, gx, gy, 17);
+    glow.addColorStop(0, color);
+    glow.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(gx, gy, 17, 0, Math.PI * 2); ctx.fill();
+  };
+  if (blink) { glowAt(-112, -12, "rgba(255,77,77,0.55)"); glowAt(112, -12, "rgba(81,255,122,0.5)"); }
   ctx.fillStyle = blink ? "#ff4d4d" : "#7a2222";
   ctx.beginPath(); ctx.arc(-112, -12, 5, 0, Math.PI * 2); ctx.fill();
   ctx.fillStyle = blink ? "#51ff7a" : "#1f6b33";
   ctx.beginPath(); ctx.arc(112, -12, 5, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = Math.floor(state.time * 2.2) % 2 === 0 ? "#ffffff" : "#666";
+  const strobe = Math.floor(state.time * 2.2) % 2 === 0;
+  if (strobe) glowAt(0, 58, "rgba(255,255,255,0.6)");
+  ctx.fillStyle = strobe ? "#ffffff" : "#666";
   ctx.beginPath(); ctx.arc(0, 58, 4, 0, Math.PI * 2); ctx.fill();
 
   ctx.fillStyle = "rgba(20,26,34,0.9)";
@@ -635,6 +753,7 @@ function renderFlight() {
   drawTerrainGrid(basis, palette, night);
   drawRunway(basis, WORLD.homeRunway, night);
   drawRunway(basis, WORLD.farRunway, night);
+  drawTreeField(basis, palette, night);
   drawDropZones(basis);
   drawRings(basis);
   drawBeacons(basis, night);
@@ -655,11 +774,11 @@ function renderFlight() {
   if (state.message && state.time < state.messageUntil) {
     ctx.fillStyle = "rgba(6,18,28,0.85)";
     const tw = ctx.measureText(state.message).width;
-    ctx.beginPath(); ctx.roundRect(canvas.width / 2 - Math.max(300, tw / 2 + 30), canvas.height - 196, Math.max(600, tw + 60), 34, 8); ctx.fill();
+    ctx.beginPath(); ctx.roundRect(canvas.width / 2 - Math.max(300, tw / 2 + 30), canvas.height - 212, Math.max(600, tw + 60), 34, 8); ctx.fill();
     ctx.fillStyle = "#ffffff";
     ctx.font = "bold 15px system-ui, sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText(state.message, canvas.width / 2, canvas.height - 174);
+    ctx.fillText(state.message, canvas.width / 2, canvas.height - 190);
   }
 }
 
@@ -903,6 +1022,7 @@ function renderFlightBackdropOnly() {
   drawSky(palette, night);
   drawTerrainGrid(basis, palette, night);
   drawRunway(basis, WORLD.homeRunway, night);
+  drawTreeField(basis, palette, night);
   drawBeacons(basis, night);
   drawAircraft();
 }
@@ -921,14 +1041,25 @@ function stageShot(name) {
     return;
   }
   if (name === "cover") {
+    // mid-action moment: two rings cleared, banking onto Ring 3 with Port Sable beyond
     beginSortie(1);
+    state.run.objectiveIndex = 2;
+    state.run.objectives[0].done = true;
+    state.run.objectives[1].done = true;
+    state.run.events.push("Ring threaded", "Ring threaded");
     const p = state.plane;
-    p.x = -130; p.z = -210; p.y = 102; p.heading = 0.22; p.speed = 39; p.throttle = 0.72;
-    p.pitch = 0.06; p.roll = -0.10; p.onGround = false; p.fuel = 84; p.hull = 96;
-    state.run.elapsed = 38;
-    state.message = "Ring 1 ahead — harbour climb";
+    p.x = -480; p.z = 1620; p.y = 169; p.heading = 2.45; p.speed = 41; p.throttle = 0.74;
+    p.pitch = 0.04; p.roll = -0.35; p.onGround = false; p.fuel = 71; p.hull = 94;
+    p.verticalSpeed = 1.6; p.propAngle = 0.7;
+    state.run.elapsed = 74;
+    state.message = "Ring 2 cleared — east turn ✓";
     state.messageUntil = 9999;
-    snapCamera();
+    // hold the bank through the real mouse-steer input so the turn stays live in frame
+    mouse.x = canvas.width / 2 - 132;
+    mouse.y = canvas.height / 2 - 12;
+    mouse.seen = true;
+    mouse.active = true;
+    snapCameraCover();
     return;
   }
   if (name === "storm") {
@@ -965,6 +1096,18 @@ function snapCamera() {
   state.camera.y = p.y + 8.5;
   state.camera.heading = p.heading;
   state.camera.pitch = -0.13 + p.pitch * 0.35;
+}
+
+// snapCameraCover — closer, lower chase framing for the cover shot only.
+function snapCameraCover() {
+  const p = state.plane;
+  state.camera.followBack = 21;
+  state.camera.followUp = 5.2;
+  state.camera.x = p.x - Math.sin(p.heading) * 21;
+  state.camera.z = p.z - Math.cos(p.heading) * 21;
+  state.camera.y = p.y + 5.2;
+  state.camera.heading = p.heading;
+  state.camera.pitch = -0.10 + p.pitch * 0.35;
 }
 
 if (SHOT) stageShot(SHOT);
